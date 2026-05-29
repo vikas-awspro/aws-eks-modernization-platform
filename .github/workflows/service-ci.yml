@@ -1,0 +1,122 @@
+name: service ci
+on:
+  pull_request:
+    paths:
+      - "services/**"
+      - "helm/microservice/**"
+      - ".github/workflows/service-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/**"
+      - "helm/microservice/**"
+
+permissions:
+  contents: read
+  id-token: write
+  packages: read
+  security-events: write
+
+jobs:
+  changed-services:
+    name: detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: set
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || 'HEAD~1' }}"
+          # Each changed path under services/<name>/ becomes a matrix entry.
+          changed=$(git diff --name-only "$BASE" HEAD -- 'services/' \
+                    | awk -F/ '{print $2}' | sort -u | grep -v '^$' || true)
+          if [[ -z "$changed" ]]; then
+              echo "matrix={\"service\":[]}" >> "$GITHUB_OUTPUT"
+          else
+              json=$(printf '%s\n' "$changed" | jq -R -s -c 'split("\n") | map(select(length>0)) | {service:.}')
+              echo "matrix=$json" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build · scan · push (${{ matrix.service }})
+    needs: changed-services
+    if: needs.changed-services.outputs.matrix != '{"service":[]}'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.changed-services.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        if: hashFiles(format('services/{0}/go.mod', matrix.service)) != ''
+        with:
+          go-version: "1.22"
+          cache-dependency-path: services/${{ matrix.service }}/go.sum
+
+      - name: go test
+        if: hashFiles(format('services/{0}/go.mod', matrix.service)) != ''
+        working-directory: services/${{ matrix.service }}
+        run: |
+          go vet ./...
+          go test -race -coverprofile=coverage.out ./...
+
+      - name: configure aws credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_PROD }}
+          aws-region: ap-south-1
+
+      - name: amazon ecr login
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: docker buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: build + push image
+        uses: docker/build-push-action@v6
+        with:
+          context: services/${{ matrix.service }}
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/${{ matrix.service }}:${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to:   type=gha,scope=${{ matrix.service }},mode=max
+
+      - name: trivy fs scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: services/${{ matrix.service }}
+          severity: CRITICAL,HIGH
+          exit-code: 1
+          format: sarif
+          output: trivy-${{ matrix.service }}.sarif
+
+      - name: upload trivy results
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.service }}.sarif
+          category: trivy-${{ matrix.service }}
+
+      # On merge to main: bump the image tag in the service's values.yaml so
+      # ArgoCD picks up the new SHA via GitOps. Uses a PR rather than direct
+      # commit to keep main protected.
+      - name: update Helm values + open PR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          commit-message: "chore(${{ matrix.service }}): bump image tag to ${{ github.sha }}"
+          title: "chore(${{ matrix.service }}): bump image to ${{ github.sha }}"
+          body: |
+            Automated image bump for `${{ matrix.service }}` after CI passed on `main`.
+            ArgoCD will pick this up on merge.
+          branch: chore/bump-${{ matrix.service }}-${{ github.sha }}
+          add-paths: services/${{ matrix.service }}/deploy/values.yaml
+          delete-branch: true

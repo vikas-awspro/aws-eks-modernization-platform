@@ -1,0 +1,129 @@
+# Default values for the microservice chart. Every consuming service overrides
+# at minimum: nameOverride, image.repository, irsaRoleArn, and any service-
+# specific env vars.
+
+nameOverride: ""              # defaults to chart .Release.Name
+fullnameOverride: ""
+
+# Image
+image:
+  repository: "REPLACE_ME"    # ECR repository URL — set per service
+  tag: "REPLACE_ME"           # immutable image tag (commit SHA)
+  pullPolicy: IfNotPresent
+
+# Standard ports — services expose HTTP on 8080 and a metrics endpoint on 9090.
+ports:
+  http: 8080
+  metrics: 9090
+
+# ServiceAccount + IRSA
+serviceAccount:
+  create: true
+  name: ""                    # defaults to chart name
+  irsaRoleArn: ""             # eks.amazonaws.com/role-arn annotation
+  automountToken: true
+
+# Deployment
+replicaCount: 2
+strategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 25%
+    maxUnavailable: 25%
+
+# Resource requests/limits — set per service from the inventory
+resources:
+  requests:
+    cpu: "200m"
+    memory: "256Mi"
+  limits:
+    cpu: "1000m"
+    memory: "1Gi"
+
+# Node selector + tolerations
+nodeSelector: {}              # e.g. { workload: critical }
+tolerations: []               # e.g. [{ key: spot, operator: Equal, value: "true", effect: NoSchedule }]
+affinity: {}
+
+# Probes — overridable per service
+probes:
+  liveness:
+    httpGet:
+      path: /healthz
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 30
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    httpGet:
+      path: /readyz
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  startup:
+    httpGet:
+      path: /healthz
+      port: http
+    failureThreshold: 30
+    periodSeconds: 5
+
+# Environment variables and configMap-based env
+env: []                       # list of { name, value } or { name, valueFrom: ... }
+envFromConfig: {}             # map applied as ConfigMap → envFrom
+envFromSecret: []             # list of Secrets Manager-backed secret names
+
+# Pod-level security — restricted by default (NFR-S04)
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# Horizontal Pod Autoscaler (NFR-SC01)
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 50
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+# Pod Disruption Budget (NFR-A05) — 50% must remain available during rolling deploys
+podDisruptionBudget:
+  enabled: true
+  minAvailable: "50%"
+
+# Network Policy — deny ingress by default, allow only from listed sources
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: platform
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: istio-ingress
+
+# ServiceMonitor for Prometheus (NFR-O01)
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  port: metrics
+
+# OpenTelemetry sidecar — exports traces + metrics to X-Ray + CloudWatch via ADOT
+otelSidecar:
+  enabled: true
+  image: public.ecr.aws/aws-observability/aws-otel-collector:v0.40.1
+  serviceName: ""             # defaults to chart name; used as X-Ray service name

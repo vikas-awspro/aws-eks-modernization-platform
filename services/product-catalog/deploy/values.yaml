@@ -1,0 +1,72 @@
+# Service-specific values for product-catalog.
+# Consumes the shared helm/microservice chart from this repo.
+
+nameOverride: product-catalog
+replicaCount: 4
+
+image:
+  # ECR repo URL injected at deploy time by GitHub Actions (image tag = commit SHA).
+  repository: "REPLACE_FROM_CI"
+  tag: "REPLACE_FROM_CI"
+  pullPolicy: IfNotPresent
+
+serviceAccount:
+  # Filled by the terraform output `irsa_role_arns["product-catalog"]`.
+  irsaRoleArn: "REPLACE_FROM_TERRAFORM"
+
+ports:
+  http: 8080
+  metrics: 9090
+
+resources:
+  requests: { cpu: "200m",  memory: "256Mi" }
+  limits:   { cpu: "1000m", memory: "1Gi" }
+
+env:
+  - name: DYNAMO_TABLE
+    value: "ProductCatalogue"
+  - name: HTTP_PORT
+    value: "8080"
+  - name: METRICS_PORT
+    value: "9090"
+  - name: ENVIRONMENT
+    value: "prod"
+  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: "localhost:4317"
+
+probes:
+  liveness:
+    httpGet: { path: /healthz, port: http }
+    initialDelaySeconds: 5
+    periodSeconds: 30
+  readiness:
+    httpGet: { path: /readyz, port: http }
+    initialDelaySeconds: 3
+    periodSeconds: 5
+    failureThreshold: 3
+  startup:
+    httpGet: { path: /healthz, port: http }
+    failureThreshold: 30
+    periodSeconds: 5
+
+nodeSelector:
+  workload: standard
+
+autoscaling:
+  enabled: true
+  minReplicas: 4
+  maxReplicas: 50
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: "75%"
+
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { name: platform }
+        - namespaceSelector:
+            matchLabels: { name: identity }

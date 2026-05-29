@@ -1,0 +1,20 @@
+apiVersion: v2
+name: microservice
+description: |
+  Opinionated chart consumed by every microservice in the platform.
+  Provides: Deployment, Service, ServiceAccount (IRSA), HPA, PodDisruptionBudget,
+  NetworkPolicy, ConfigMap, ServiceMonitor (Prometheus), and standard probes.
+
+  Services consume this chart and supply only their differentiated values
+  (image, port, env, IRSA role ARN, autoscaling bounds).
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - microservice
+  - eks
+  - irsa
+  - opentelemetry
+maintainers:
+  - name: Platform Team
+    email: platform@example.com

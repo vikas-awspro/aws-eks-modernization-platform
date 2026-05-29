@@ -1,0 +1,298 @@
+# Single source of truth for the 25 microservices across 7 bounded domains
+# (TRS §2). The ArgoCD ApplicationSet generator reads this file; the
+# `iam-irsa` Terraform module produces one IAM role per entry.
+#
+# Schema:
+#   name:           DNS-safe service name; also the K8s deployment name
+#   domain:         Bounded domain — maps to K8s namespace
+#   stack:          go | java-spring | python-fastapi | nodejs
+#   replicas:       baseline replica count; HPA scales above this
+#   resources:      CPU/memory requests + limits in K8s units
+#   data_stores:    list of {type, name} — drives IAM policy actions
+#   comm_pattern:   sync_rest | sync_grpc | async_event | async_batch
+#   sla:            critical (P0/P1) | standard | best_effort
+#   node_selector:  on-demand-critical | on-demand-standard | spot-batch | gpu-ml
+
+services:
+  # ---------- Identity & Access ----------
+  - name: user-service
+    domain: identity
+    stack: nodejs
+    replicas: 3
+    resources:   { cpu_request: "200m", cpu_limit: "1000m", memory_request: "256Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: aurora_pg, name: identity }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: [identity/user-service/jwt-signing-key]
+
+  - name: auth-service
+    domain: identity
+    stack: go
+    replicas: 3
+    resources:   { cpu_request: "100m", cpu_limit: "500m",  memory_request: "128Mi", memory_limit: "512Mi" }
+    data_stores: [{ type: elasticache_redis, name: sessions }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: [identity/auth-service/oauth-client-secret]
+
+  - name: session-service
+    domain: identity
+    stack: go
+    replicas: 3
+    resources:   { cpu_request: "100m", cpu_limit: "500m",  memory_request: "128Mi", memory_limit: "512Mi" }
+    data_stores: [{ type: elasticache_redis, name: sessions }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: []
+
+  # ---------- Customer ----------
+  - name: customer-profile
+    domain: customer
+    stack: java-spring
+    replicas: 3
+    resources:   { cpu_request: "500m", cpu_limit: "2000m", memory_request: "1Gi",   memory_limit: "2Gi" }
+    data_stores: [{ type: aurora_pg, name: customer }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-standard
+    secrets: [customer/profile/db-password]
+
+  - name: kyc-onboarding
+    domain: customer
+    stack: python-fastapi
+    replicas: 2
+    resources:   { cpu_request: "300m", cpu_limit: "1500m", memory_request: "512Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: dynamodb, name: KYCDocuments }, { type: s3, name: kyc-documents }]
+    comm_pattern: async_event
+    sla: standard
+    node_selector: on-demand-standard
+    secrets: []
+
+  - name: notification-service
+    domain: customer
+    stack: nodejs
+    replicas: 2
+    resources:   { cpu_request: "100m", cpu_limit: "500m",  memory_request: "128Mi", memory_limit: "512Mi" }
+    data_stores: [{ type: sqs, name: notifications }]
+    comm_pattern: async_event
+    sla: best_effort
+    node_selector: on-demand-standard
+    secrets: []
+
+  # ---------- Product ----------
+  - name: product-catalog
+    domain: product
+    stack: go
+    replicas: 4
+    resources:   { cpu_request: "200m", cpu_limit: "1000m", memory_request: "256Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: dynamodb, name: ProductCatalogue }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-standard
+    secrets: []
+
+  - name: pricing-engine
+    domain: product
+    stack: python-fastapi
+    replicas: 3
+    resources:   { cpu_request: "300m", cpu_limit: "1500m", memory_request: "512Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: dynamodb, name: ProductCatalogue }, { type: elasticache_redis, name: pricing }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-standard
+    secrets: []
+
+  # ---------- Transaction ----------
+  - name: payment-service
+    domain: payment
+    stack: java-spring
+    replicas: 6
+    resources:   { cpu_request: "1000m", cpu_limit: "4000m", memory_request: "2Gi", memory_limit: "4Gi" }
+    data_stores: [{ type: aurora_pg, name: payment }, { type: sqs, name: payment-fifo }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: [payment/db-password, payment/swift-api-key]
+
+  - name: transfer-service
+    domain: payment
+    stack: java-spring
+    replicas: 4
+    resources:   { cpu_request: "500m", cpu_limit: "2000m", memory_request: "1Gi", memory_limit: "2Gi" }
+    data_stores: [{ type: aurora_pg, name: payment }, { type: sqs, name: transfer-fifo }]
+    comm_pattern: async_event
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: [payment/db-password]
+
+  - name: reconciliation-service
+    domain: payment
+    stack: python-fastapi
+    replicas: 1
+    resources:   { cpu_request: "500m", cpu_limit: "2000m", memory_request: "1Gi", memory_limit: "4Gi" }
+    data_stores: [{ type: aurora_pg, name: payment }, { type: s3, name: reconciliation-reports }]
+    comm_pattern: async_batch
+    sla: standard
+    node_selector: spot-batch
+    secrets: []
+
+  - name: fx-rate-service
+    domain: payment
+    stack: go
+    replicas: 3
+    resources:   { cpu_request: "100m", cpu_limit: "500m", memory_request: "128Mi", memory_limit: "512Mi" }
+    data_stores: [{ type: elasticache_redis, name: fx }, { type: dynamodb, name: FXRates }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-standard
+    secrets: [payment/fx-provider-key]
+
+  # ---------- Risk & Compliance ----------
+  - name: fraud-detection
+    domain: fraud
+    stack: python-fastapi
+    replicas: 4
+    resources:   { cpu_request: "1000m", cpu_limit: "4000m", memory_request: "2Gi", memory_limit: "8Gi", gpu_count: 1 }
+    data_stores: [{ type: dynamodb, name: FraudFeatures }, { type: s3, name: fraud-ml-models }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: gpu-ml
+    secrets: []
+
+  - name: aml-screening
+    domain: fraud
+    stack: java-spring
+    replicas: 2
+    resources:   { cpu_request: "500m", cpu_limit: "2000m", memory_request: "1Gi", memory_limit: "2Gi" }
+    data_stores: [{ type: aurora_pg, name: aml }]
+    comm_pattern: async_event
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: [fraud/sanctions-list-api-key]
+
+  - name: audit-trail
+    domain: fraud
+    stack: java-spring
+    replicas: 2
+    resources:   { cpu_request: "200m", cpu_limit: "1000m", memory_request: "256Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: dynamodb, name: AuditTrail }, { type: s3, name: audit-glacier }]
+    comm_pattern: async_event
+    sla: critical
+    node_selector: on-demand-standard
+    secrets: []
+
+  # ---------- Reporting ----------
+  - name: analytics-service
+    domain: reporting
+    stack: python-fastapi
+    replicas: 1
+    resources:   { cpu_request: "500m", cpu_limit: "2000m", memory_request: "1Gi", memory_limit: "4Gi" }
+    data_stores: [{ type: redshift, name: analytics }]
+    comm_pattern: async_batch
+    sla: standard
+    node_selector: spot-batch
+    secrets: [reporting/redshift-password]
+
+  - name: report-generator
+    domain: reporting
+    stack: python-fastapi
+    replicas: 1
+    resources:   { cpu_request: "300m", cpu_limit: "1500m", memory_request: "512Mi", memory_limit: "2Gi" }
+    data_stores: [{ type: aurora_pg, name: payment }, { type: s3, name: customer-reports }]
+    comm_pattern: async_batch
+    sla: standard
+    node_selector: spot-batch
+    secrets: []
+
+  # ---------- Platform ----------
+  - name: api-gateway-service
+    domain: platform
+    stack: go
+    replicas: 3
+    resources:   { cpu_request: "200m", cpu_limit: "1000m", memory_request: "256Mi", memory_limit: "1Gi" }
+    data_stores: []
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: []
+
+  - name: config-service
+    domain: platform
+    stack: go
+    replicas: 2
+    resources:   { cpu_request: "100m", cpu_limit: "500m", memory_request: "128Mi", memory_limit: "512Mi" }
+    data_stores: [{ type: appconfig, name: platform }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-standard
+    secrets: []
+
+  - name: file-service
+    domain: platform
+    stack: nodejs
+    replicas: 2
+    resources:   { cpu_request: "100m", cpu_limit: "500m", memory_request: "256Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: s3, name: file-uploads }]
+    comm_pattern: sync_rest
+    sla: standard
+    node_selector: on-demand-standard
+    secrets: []
+
+  # ---------- 5 placeholder services to round to 25 (TRS §2.1 lists 25 total) ----------
+  - name: account-service
+    domain: customer
+    stack: java-spring
+    replicas: 3
+    resources:   { cpu_request: "500m", cpu_limit: "2000m", memory_request: "1Gi", memory_limit: "2Gi" }
+    data_stores: [{ type: aurora_pg, name: customer }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: [customer/account/db-password]
+
+  - name: card-service
+    domain: payment
+    stack: java-spring
+    replicas: 4
+    resources:   { cpu_request: "500m", cpu_limit: "2000m", memory_request: "1Gi", memory_limit: "2Gi" }
+    data_stores: [{ type: aurora_pg, name: payment }]
+    comm_pattern: sync_rest
+    sla: critical
+    node_selector: on-demand-critical
+    secrets: [payment/card/db-password]
+
+  - name: rewards-service
+    domain: product
+    stack: nodejs
+    replicas: 2
+    resources:   { cpu_request: "100m", cpu_limit: "500m", memory_request: "256Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: dynamodb, name: Rewards }]
+    comm_pattern: async_event
+    sla: best_effort
+    node_selector: on-demand-standard
+    secrets: []
+
+  - name: search-service
+    domain: product
+    stack: go
+    replicas: 3
+    resources:   { cpu_request: "200m", cpu_limit: "1000m", memory_request: "512Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: opensearch, name: catalog-search }]
+    comm_pattern: sync_rest
+    sla: standard
+    node_selector: on-demand-standard
+    secrets: []
+
+  - name: events-projector
+    domain: platform
+    stack: go
+    replicas: 2
+    resources:   { cpu_request: "200m", cpu_limit: "1000m", memory_request: "256Mi", memory_limit: "1Gi" }
+    data_stores: [{ type: eventbridge, name: domain-events }, { type: dynamodb, name: ProjectionState }]
+    comm_pattern: async_event
+    sla: critical
+    node_selector: on-demand-standard
+    secrets: []

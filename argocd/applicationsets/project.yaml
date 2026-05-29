@@ -1,0 +1,49 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Microservices platform project — all 25 services
+  sourceRepos:
+    - https://github.com/vikas-awspro/aws-eks-modernization-platform.git
+    - https://github.com/vikas-awspro/aws-eks-modernization-platform.git/*
+  destinations:
+    - namespace: identity
+      server: https://kubernetes.default.svc
+    - namespace: customer
+      server: https://kubernetes.default.svc
+    - namespace: product
+      server: https://kubernetes.default.svc
+    - namespace: payment
+      server: https://kubernetes.default.svc
+    - namespace: fraud
+      server: https://kubernetes.default.svc
+    - namespace: reporting
+      server: https://kubernetes.default.svc
+    - namespace: platform
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: apps
+      kind: Deployment
+    - group: apps
+      kind: StatefulSet
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: ServiceAccount
+    - group: autoscaling
+      kind: HorizontalPodAutoscaler
+    - group: policy
+      kind: PodDisruptionBudget
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: monitoring.coreos.com
+      kind: ServiceMonitor
+  orphanedResources:
+    warn: true

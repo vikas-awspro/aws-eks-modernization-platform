@@ -1,0 +1,35 @@
+# Terraform
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+.terraform/
+.terraform.lock.hcl
+*.tfplan
+
+# Go
+/bin/
+/dist/
+coverage.out
+*.test
+*.prof
+
+# Secrets — never commit
+*.env
+*.env.local
+*.pem
+*.key
+
+# Helm
+*.tgz
+charts/*.tgz
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.swp

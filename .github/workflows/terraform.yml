@@ -1,0 +1,101 @@
+name: terraform
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - "inventory/services.yaml"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - "inventory/services.yaml"
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Environment to apply
+        required: true
+        default: primary
+        type: choice
+        options: [primary, secondary]
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+jobs:
+  plan:
+    name: plan (${{ matrix.env }})
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [primary, secondary]
+    defaults:
+      run:
+        working-directory: terraform/environments/${{ matrix.env }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: 1.6.6 }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_PROD }}
+          aws-region: ${{ matrix.env == 'primary' && 'ap-south-1' || 'eu-west-1' }}
+
+      - run: terraform fmt -check -recursive ../..
+      - run: terraform init -input=false
+      - run: terraform validate
+
+      - name: tflint
+        uses: terraform-linters/setup-tflint@v4
+      - run: tflint --recursive --chdir=../..
+
+      - name: tfsec
+        uses: aquasecurity/tfsec-pr-commenter-action@v1.3.1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          working_directory: terraform
+          tfsec_args: --minimum-severity HIGH
+
+      - id: plan
+        run: terraform plan -input=false -no-color -out=tfplan
+        continue-on-error: true
+
+      - if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { execSync } = require('child_process');
+            const out = execSync('terraform show -no-color tfplan',
+              { cwd: 'terraform/environments/${{ matrix.env }}' }).toString().slice(0, 60000);
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner, repo: context.repo.repo,
+              body: '### terraform plan — `${{ matrix.env }}`\n```hcl\n' + out + '\n```'
+            });
+
+      - if: steps.plan.outcome == 'failure'
+        run: exit 1
+
+  apply:
+    name: apply (${{ inputs.env || 'primary' }})
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env == 'secondary' && 'secondary-apply' || 'primary-apply' }}
+    defaults:
+      run:
+        working-directory: terraform/environments/${{ inputs.env || 'primary' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: 1.6.6 }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_PROD }}
+          aws-region: ${{ inputs.env == 'secondary' && 'eu-west-1' || 'ap-south-1' }}
+
+      - run: terraform init -input=false
+      - run: terraform apply -input=false -auto-approve

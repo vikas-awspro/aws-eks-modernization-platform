@@ -1,0 +1,65 @@
+# ArgoCD ApplicationSet — generates one Application per row of the inventory.
+# A `git directory` generator could also work; using `git file` here so the
+# YAML inventory stays the single source of truth and the per-service
+# overlay lives next to the code in services/<name>/deploy/values.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: platform-services
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+
+  generators:
+    - git:
+        repoURL: https://github.com/vikas-awspro/aws-eks-modernization-platform.git
+        revision: HEAD
+        files:
+          - path: inventory/services.yaml
+        # The inventory is a single file with a `services` list, so use the
+        # `services` element generator to fan out into per-service Apps.
+        template:
+          metadata:
+            labels:
+              app.kubernetes.io/part-of: platform
+
+  template:
+    metadata:
+      name: '{{ .name }}'
+      labels:
+        domain: '{{ .domain }}'
+        stack: '{{ .stack }}'
+        sla: '{{ .sla }}'
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: platform
+      source:
+        repoURL: https://github.com/vikas-awspro/aws-eks-modernization-platform.git
+        targetRevision: HEAD
+        path: helm/microservice
+        helm:
+          releaseName: '{{ .name }}'
+          # Service-specific overrides live at services/<name>/deploy/values.yaml.
+          valueFiles:
+            - '../../services/{{ .name }}/deploy/values.yaml'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{ .domain }}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+          allowEmpty: false
+        syncOptions:
+          - CreateNamespace=false   # namespaces created by cluster bootstrap
+          - ServerSideApply=true
+          - PrunePropagationPolicy=foreground
+        retry:
+          limit: 5
+          backoff:
+            duration: 5s
+            factor: 2
+            maxDuration: 3m
+      revisionHistoryLimit: 10
