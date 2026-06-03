@@ -1,4 +1,4 @@
-# AWS EKS Modernization Platform
+# AWS Cloud Application Modernisation — Legacy Monolith to EKS Microservices
 
 **End-to-end reference architecture for a legacy-monolith-to-cloud-native refactor on AWS — 25 microservices across 7 bounded domains on Amazon EKS, polyglot persistence (Aurora PostgreSQL Global Database + DynamoDB Global Tables + ElastiCache + Redshift + Neptune + OpenSearch), event-driven via EventBridge, GitOps via ArgoCD + GitHub Actions. Designed for a 2M+ user financial services platform with 99.99% SLA, PCI-DSS Level 1, 500K transactions/day, and a 15-minute multi-region RTO.**
 
